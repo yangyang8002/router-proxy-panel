@@ -4,7 +4,7 @@
 
 > 路由器只做 `ipset` 匹配 + `fwmark` + 策略路由，加解密和代理全部发生在代理主机的 mihomo（REDIRECT / TPROXY）里 —— 不占路由器 CPU，不用在路由器上装 Clash 内核。
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 
 ---
 
@@ -321,4 +321,4 @@ which ipset iptables ip;  mkdir -p /data && df -k /data
 
 ## License
 
-[MIT](LICENSE)
+[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)
