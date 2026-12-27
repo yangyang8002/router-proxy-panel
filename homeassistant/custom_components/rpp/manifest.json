@@ -1,0 +1,11 @@
+{
+  "domain": "rpp",
+  "name": "Router Proxy Panel",
+  "codeowners": [],
+  "config_flow": true,
+  "documentation": "https://github.com/yangyang8002/router-proxy-panel",
+  "iot_class": "local_polling",
+  "requirements": [],
+  "version": "1.0.1",
+  "loggers": ["custom_components.rpp"]
+}

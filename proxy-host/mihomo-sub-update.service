@@ -1,0 +1,8 @@
+[Unit]
+Description=Update mihomo config from the subscription URL
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/mihomo-sub-update.sh

@@ -1,0 +1,23 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to Router Proxy Panel (RPP)",
+        "description": "Enter the Router Proxy Panel URL and WebUI credentials (HTTP Basic Auth).",
+        "data": {
+          "url": "Panel URL",
+          "username": "Username",
+          "password": "Password"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Cannot connect to the panel",
+      "auth": "Invalid username or password",
+      "unknown": "Unexpected error"
+    },
+    "abort": {
+      "already_configured": "This panel is already configured"
+    }
+  }
+}

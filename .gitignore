@@ -1,0 +1,23 @@
+# local runtime data & secrets (never commit)
+config.json
+state.json
+panel.log
+*.log
+
+# proxy host secrets / generated config
+proxy-host/api_secret
+proxy-host/config.yaml
+proxy-host/config.yaml.bak
+proxy-host/subscription.yaml
+proxy-host/*.bak
+
+# SSH trust / tokens
+tools/known_hosts
+tools/ha_token.json
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env

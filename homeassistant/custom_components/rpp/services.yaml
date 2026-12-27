@@ -1,0 +1,51 @@
+add_ip:
+  name: 添加分流 IP
+  description: 把 IP / 网段加入 Router Proxy Panel 的分流列表
+  fields:
+    ip:
+      name: IP / CIDR
+      description: IPv4 地址或网段（如 1.2.3.4 或 10.0.0.0/24）
+      required: true
+      example: 192.168.1.23
+    note:
+      name: 备注
+      required: false
+remove_ip:
+  name: 删除分流 IP
+  fields:
+    ip:
+      name: IP / CIDR
+      required: true
+set_enabled:
+  name: 设置代理转发开关
+  fields:
+    enabled:
+      name: 开启
+      required: true
+set_match:
+  name: 设置匹配方式
+  fields:
+    match:
+      name: 匹配方式
+      description: src=来源设备，dst=目标 IP
+      required: true
+set_node:
+  name: 切换代理节点
+  fields:
+    name:
+      name: 节点名称
+      required: true
+set_mode:
+  name: 设置代理路由模式
+  fields:
+    mode:
+      name: 路由模式
+      description: rule=规则分流，global=全局代理，direct=直连
+      required: true
+delay_test:
+  name: 测速当前节点
+  fields:
+    name:
+      name: 节点名（留空=当前节点）
+clear_connections:
+  name: 清空代理连接

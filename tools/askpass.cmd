@@ -1,0 +1,1 @@
+@echo %RP_PASS%

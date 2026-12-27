@@ -1,0 +1,424 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>路由器分流面板</title>
+<style>
+  :root {
+    --bg: #0b1020; --panel: #121a2e; --panel2: #172138; --line: #26324d;
+    --txt: #e8eefc; --muted: #8b9bb8; --accent: #4f8cff; --accent2: #7c5cff;
+    --ok: #2ecc8f; --warn: #f5b942; --bad: #ff5d73; --radius: 16px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+    color: var(--txt); background:
+      radial-gradient(1100px 520px at 8% -8%, #1b2a5a 0%, transparent 55%),
+      radial-gradient(900px 480px at 100% 0%, #2a1b4a 0%, transparent 50%), var(--bg);
+    min-height: 100vh;
+  }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 28px 20px 60px; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 22px; flex-wrap: wrap; }
+  h1 { font-size: 22px; margin: 0; letter-spacing: .5px; display: flex; align-items: center; gap: 10px; }
+  h1 .dot { width: 11px; height: 11px; border-radius: 50%; background: var(--bad); box-shadow: 0 0 12px var(--bad); }
+  h1 .dot.on { background: var(--ok); box-shadow: 0 0 12px var(--ok); }
+  .sub { color: var(--muted); font-size: 13px; margin-top: 6px; }
+  .pills { display: flex; gap: 8px; flex-wrap: wrap; }
+  .pill { font-size: 12px; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--line); background: #0f172bcc; color: var(--muted); white-space: nowrap; }
+  .pill b { color: var(--txt); font-weight: 600; }
+  .pill.ok { border-color: #1f6b53; color: var(--ok); }
+  .pill.bad { border-color: #6e2a3a; color: var(--bad); }
+  .pill.warn { border-color: #6d5820; color: var(--warn); }
+  .grid { display: grid; grid-template-columns: 1.05fr .95fr; gap: 18px; }
+  @media (max-width: 880px) { .grid { grid-template-columns: 1fr; } }
+  .card {
+    background: linear-gradient(180deg, var(--panel) 0%, #10182b 100%);
+    border: 1px solid var(--line); border-radius: var(--radius); padding: 20px;
+    box-shadow: 0 14px 40px #00000040;
+  }
+  .card h2 { font-size: 15px; margin: 0 0 14px; color: #cfe0ff; font-weight: 600; display: flex; justify-content: space-between; align-items: center; }
+  .switchRow { display: flex; align-items: center; justify-content: space-between; gap: 18px; }
+  .switchRow .big { font-size: 18px; font-weight: 700; }
+  .switchRow .desc { color: var(--muted); font-size: 13px; margin-top: 6px; line-height: 1.55; }
+  .switch { position: relative; width: 74px; height: 40px; flex: none; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .slider { position: absolute; inset: 0; border-radius: 999px; background: #2a3550; cursor: pointer; transition: .25s; border: 1px solid #3a4763; }
+  .slider::before { content: ""; position: absolute; width: 30px; height: 30px; left: 4px; top: 4px; border-radius: 50%; background: #b7c3da; transition: .25s; box-shadow: 0 2px 8px #0008; }
+  input:checked + .slider { background: linear-gradient(90deg, var(--accent), var(--accent2)); border-color: transparent; }
+  input:checked + .slider::before { transform: translateX(34px); background: #fff; }
+  input:disabled + .slider { opacity: .45; cursor: wait; }
+  .flow { margin-top: 18px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+  .flow span.node { padding: 7px 10px; border: 1px solid var(--line); border-radius: 9px; background: #0c1324; white-space: nowrap; }
+  .flow span.arrow { color: var(--accent); }
+  .kv { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 14px; }
+  .metric { background: #0c1324; border: 1px solid #1e2942; border-radius: 11px; padding: 11px 12px; min-width: 0; }
+  .metric .k { color: var(--muted); font-size: 12px; }
+  .metric .v { font-size: 14px; margin-top: 4px; font-weight: 600; word-break: break-all; }
+  .metric .v.ok { color: var(--ok); } .metric .v.bad { color: var(--bad); } .metric .v.warn { color: var(--warn); }
+  form.add { display: flex; gap: 8px; margin-bottom: 14px; flex-wrap: wrap; }
+  input[type=text], input[type=password], input[type=number] {
+    background: #0b1222; border: 1px solid #2a3752; color: var(--txt); border-radius: 10px;
+    padding: 10px 12px; font-size: 14px; outline: none; min-width: 0;
+  }
+  input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px #4f8cff33; }
+  form.add input.ip { flex: 1 1 170px; font-family: Consolas, monospace; }
+  form.add input.note { flex: 1 1 140px; }
+  button { cursor: pointer; border-radius: 10px; border: 1px solid #35518a; background: linear-gradient(180deg, #2a56a6, #224487); color: #fff; padding: 9px 15px; font-size: 13px; font-family: inherit; transition: filter .15s; }
+  button:hover { filter: brightness(1.15); }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  button.ghost { background: transparent; border-color: var(--line); color: #b9c8e2; }
+  button.danger { background: transparent; border-color: #5b2a39; color: #ff8a9b; padding: 5px 10px; font-size: 12px; }
+  table { width: 100%; border-collapse: collapse; }
+  th { text-align: left; font-size: 12px; color: var(--muted); font-weight: 500; padding: 0 8px 8px; border-bottom: 1px solid var(--line); }
+  td { padding: 10px 8px; border-bottom: 1px solid #1b253c; font-size: 14px; vertical-align: middle; }
+  td.ip { font-family: Consolas, monospace; color: #a9c7ff; white-space: nowrap; }
+  td .at { color: var(--muted); font-size: 12px; }
+  tr:last-child td { border-bottom: 0; }
+  .empty { text-align: center; color: var(--muted); padding: 26px 10px; font-size: 13px; }
+  details.settings { margin-top: 18px; }
+  details.settings summary { cursor: pointer; color: #b9c8e2; font-size: 14px; user-select: none; padding: 4px 0; }
+  .formgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 14px; }
+  .formgrid label { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--muted); }
+  .formgrid .full { grid-column: 1 / -1; }
+  .hint { font-size: 12px; color: var(--muted); line-height: 1.6; margin-top: 10px; }
+  .log { background: #080e1c; border: 1px solid #1b253c; border-radius: 10px; padding: 10px 12px; font-family: Consolas, "Cascadia Mono", monospace; font-size: 12px; color: #93a6c6; height: 172px; overflow: auto; white-space: pre-wrap; line-height: 1.55; }
+  .toast { position: fixed; right: 22px; bottom: 22px; background: #18233b; border: 1px solid var(--line); color: var(--txt); padding: 12px 16px; border-radius: 12px; font-size: 13px; box-shadow: 0 12px 30px #0009; opacity: 0; transform: translateY(8px); transition: .2s; pointer-events: none; max-width: 420px; z-index: 9; }
+  .toast.show { opacity: 1; transform: none; }
+  .toast.err { border-color: #ff5d73; color: #ffb8c2; }
+  .steps { margin-top: 14px; color: var(--muted); font-size: 12px; line-height: 1.8; padding-left: 18px; }
+  .steps b { color: #cfe0ff; }
+  footer { color: #657492; font-size: 12px; text-align: center; margin-top: 26px; line-height: 1.7; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1><span id="hdrDot" class="dot"></span>路由器分流面板<span style="font-size:12px;color:var(--muted);font-weight:400">Router Proxy Panel</span></h1>
+      <div class="sub">路由器只做 ipset 匹配 + 策略路由；流量交给代理主机上的 mihomo（REDIRECT/TPROXY）代理，不占路由器 CPU。</div>
+    </div>
+    <div class="pills" id="pills"></div>
+  </header>
+
+  <div class="grid">
+    <section class="card">
+      <div class="switchRow">
+        <div>
+          <div class="big" id="mainTitle">代理转发：已关闭</div>
+          <div class="desc" id="mainDesc">开启后，只有下方列表里的目标 IP 会被路由器引流到本机代理。</div>
+        </div>
+        <label class="switch" title="总开关">
+          <input id="toggle" type="checkbox">
+          <span class="slider"></span>
+        </label>
+      </div>
+      <div class="flow">
+        <span class="node">局域网设备</span><span class="arrow">→</span>
+        <span class="node">路由器 ipset 命中</span><span class="arrow">→</span>
+        <span class="node">策略路由</span><span class="arrow">→</span>
+        <span class="node">mihomo TProxy</span><span class="arrow">→</span>
+        <span class="node">代理节点</span>
+      </div>
+      <div class="kv">
+        <div class="metric"><div class="k">路由器规则</div><div class="v" id="mRule">—</div></div>
+        <div class="metric"><div class="k">代理主机端口</div><div class="v" id="mProxy">—</div></div>
+        <div class="metric"><div class="k">透明代理入口</div><div class="v" id="mTun">—</div></div>
+        <div class="metric"><div class="k">路由器命中 IP 数</div><div class="v" id="mIps">—</div></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>添加要代理的 IP <button class="ghost" id="btnRefresh" type="button" style="padding:5px 10px;font-size:12px">刷新状态</button></h2>
+      <div style="display:flex;align-items:center;gap:10px;margin-bottom:12px;flex-wrap:wrap">
+        <span style="font-size:13px;color:var(--muted)">匹配方式</span>
+        <select id="matchSel" style="background:#0b1222;border:1px solid #2a3752;color:var(--txt);border-radius:10px;padding:8px 10px;font-size:13px">
+          <option value="src">来源设备（局域网里的手机/电脑走代理）</option>
+          <option value="dst">目标 IP（访问指定服务器地址走代理）</option>
+        </select>
+        <span class="hint" id="matchHint" style="margin:0"></span>
+      </div>
+      <form class="add" id="addForm">
+        <input class="ip" id="ipInput" type="text" placeholder="目标 IP，如 1.2.3.4 或 10.0.0.0/24" autocomplete="off" required>
+        <input class="note" id="noteInput" type="text" placeholder="备注（可选）" maxlength="60">
+        <button type="submit" id="btnAdd">添加</button>
+      </form>
+      <div style="max-height:290px;overflow:auto">
+        <table>
+          <thead><tr><th id="thIp">目标 IP / CIDR</th><th>备注</th><th>添加时间</th><th></th></tr></thead>
+          <tbody id="ipBody"></tbody>
+        </table>
+        <div class="empty" id="ipEmpty">还没有添加目标 IP</div>
+      </div>
+      <details class="settings">
+        <summary>⚙ 连接设置（路由器地址 / 本机 IP / 密码）</summary>
+        <form id="cfgForm" class="formgrid">
+          <label>路由器地址<input type="text" id="cfgHost" autocomplete="off"></label>
+          <label>SSH 用户名<input type="text" id="cfgUser" autocomplete="off"></label>
+          <label>代理主机 IP（路由器能访问到的地址）<input type="text" id="cfgProxyIp" autocomplete="off"></label>
+          <label>代理主机端口（mihomo mixed 端口）<input type="number" id="cfgPort" min="1" max="65535"></label>
+          <label>LAN 接口<input type="text" id="cfgLan" autocomplete="off"></label>
+          <label>路由器 SSH 密码<input type="password" id="cfgPass" placeholder="留空表示不修改" autocomplete="new-password"></label>
+          <label>面板监听地址（0.0.0.0 = 局域网可访问）<input type="text" id="cfgPanelHost" autocomplete="off"></label>
+          <label>面板端口（修改后需重启面板）<input type="number" id="cfgPanelPort" min="1" max="65535"></label>
+          <label>WebUI 用户名<input type="text" id="cfgWebUser" autocomplete="off"></label>
+          <label>WebUI 新密码（留空不改）<input type="password" id="cfgWebPass" placeholder="留空表示不修改" autocomplete="new-password"></label>
+          <div class="full" style="display:flex;gap:8px;align-items:center">
+            <button type="submit" id="btnCfg">保存设置</button>
+            <span class="hint" style="margin:0">密码用 Windows DPAPI 加密保存，不会明文落盘，也不会发回前端。</span>
+          </div>
+        </form>
+      </details>
+    </section>
+  </div>
+
+  <div class="grid" style="margin-top:18px">
+    <section class="card">
+      <h2>代理节点与模式 <button class="ghost" id="btnNodesRefresh" type="button" style="padding:5px 10px;font-size:12px">刷新节点</button></h2>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <select id="nodeSel" style="flex:1;min-width:180px;background:#0b1222;border:1px solid #2a3752;color:var(--txt);border-radius:10px;padding:9px 10px;font-size:13px"></select>
+        <button type="button" id="btnNode">切换</button>
+        <button type="button" id="btnDelay" class="ghost">测速当前</button>
+      </div>
+      <div class="hint" id="nodeInfo" style="margin-top:10px">—</div>
+      <div style="margin-top:16px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <span style="font-size:13px;color:var(--muted)">路由模式</span>
+        <select id="modeSel" style="background:#0b1222;border:1px solid #2a3752;color:var(--txt);border-radius:10px;padding:8px 10px;font-size:13px">
+          <option value="rule">规则（按订阅分流）</option>
+          <option value="global">全局（全部走当前节点）</option>
+          <option value="direct">直连</option>
+        </select>
+        <button type="button" id="btnMode" class="ghost">应用</button>
+        <button type="button" id="btnClearConns" class="ghost">清空连接</button>
+      </div>
+    </section>
+    <section class="card">
+      <h2>数据统计 <button class="ghost" id="btnStatsRefresh" type="button" style="padding:5px 10px;font-size:12px">刷新</button></h2>
+      <div class="kv">
+        <div class="metric"><div class="k">实时下载</div><div class="v" id="statDown">—</div></div>
+        <div class="metric"><div class="k">实时上传</div><div class="v" id="statUp">—</div></div>
+        <div class="metric"><div class="k">累计下载</div><div class="v" id="statDownTotal">—</div></div>
+        <div class="metric"><div class="k">累计上传</div><div class="v" id="statUpTotal">—</div></div>
+        <div class="metric"><div class="k">活跃连接</div><div class="v" id="statConns">—</div></div>
+        <div class="metric"><div class="k">统计时间</div><div class="v" id="statAt" style="font-size:12px">—</div></div>
+      </div>
+      <div style="max-height:190px;overflow:auto;margin-top:12px">
+        <table>
+          <thead><tr><th>目标</th><th>出口 / 规则</th><th style="text-align:right">↑</th><th style="text-align:right">↓</th></tr></thead>
+          <tbody id="connBody"></tbody>
+        </table>
+        <div class="empty" id="connEmpty">暂无活跃连接</div>
+      </div>
+    </section>
+  </div>
+
+  <section class="card" style="margin-top:18px">
+    <h2>运行日志</h2>
+    <div class="log" id="log"></div>
+    <ol class="steps">
+      <li><b>代理主机</b> 已运行 mihomo（systemd 开机自启）并启用了 REDIRECT(7893)/TPROXY(7895) 规则；订阅由主机上的定时器自动更新。</li>
+      <li>流量出站走订阅规则：列表里的 IP 匹配到 <b>GEOIP,CN → DIRECT</b> 时仍会直连，其余走代理组；如需强制走代理请选对节点。</li>
+      <li>先选「匹配方式」（来源设备 / 目标 IP）再添加 IP，打开上面的总开关即可。关闭时路由器规则会被完整清除（代理主机上的 mihomo 不受影响）。</li>
+    </ol>
+  </section>
+  <footer>面板监听 0.0.0.0:10146，局域网可访问 http://<面板主机IP>:10146 （仅建议在可信 LAN 内使用）。看门狗在代理端口掉线时会自动摘除路由器规则，恢复后自动重新挂上。</footer>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+"use strict";
+let last = null, busy = false, toastTimer = null;
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const fmtBytes = (n) => {
+  n = Number(n) || 0;
+  if (n < 1024) return Math.round(n) + " B";
+  const u = ["KB", "MB", "GB", "TB"]; let i = -1;
+  do { n /= 1024; i++; } while (n >= 1024 && i < u.length - 1);
+  return n.toFixed(n >= 100 ? 0 : 1) + " " + u[i];
+};
+
+function toast(msg, err) {
+  const t = $("toast"); t.textContent = msg; t.className = "toast show" + (err ? " err" : "");
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.className = "toast", 3200);
+}
+
+async function api(path, options) {
+  const res = await fetch(path, options);
+  let data = {};
+  try { data = await res.json(); } catch (e) { /* ignore */ }
+  if (!res.ok || data.ok === false) throw new Error(data.error || ("HTTP " + res.status));
+  return data;
+}
+
+const POST = (path, body) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+
+function setText(id, text, cls) {
+  const el = $(id); el.textContent = text; el.className = "v" + (cls ? " " + cls : "");
+}
+
+function render(s) {
+  last = s;
+  const router = s.router || {};
+  const ruleOn = router.rule === "1" && router.iprule === "1" && router.route === "1";
+  $("hdrDot").className = "dot" + (s.enabled && ruleOn ? " on" : "");
+  const pills = $("pills");
+  const pp = [
+    ["代理端口", s.proxy_online ? "在线" : "离线", s.proxy_online ? "ok" : "bad"],
+    [s.proxy_mode === "tproxy" ? "透明代理" : "TUN", s.tun ? (s.proxy_mode === "tproxy" ? "TProxy" : "已开启") : "未开启", s.tun ? "ok" : "warn"],
+    ["面板权限", s.admin ? "管理员" : "普通", s.admin ? "ok" : "warn"],
+  ];
+  pills.innerHTML = pp.map((p) => `<span class="pill ${p[2]}">${p[0]} <b>${p[1]}</b></span>`).join("");
+
+  const t = $("toggle"); t.checked = !!s.enabled; t.disabled = busy;
+  const mk = s.match === "src" ? "src" : "dst";
+  $("matchSel").value = mk; $("matchSel").disabled = busy;
+  $("thIp").textContent = mk === "src" ? "设备 IP / CIDR（来源）" : "目标 IP / CIDR（目的）";
+  $("ipInput").placeholder = mk === "src" ? "设备 IP，如 192.168.1.23" : "目标 IP，如 1.2.3.4 或 10.0.0.0/24";
+  $("matchHint").textContent = mk === "src"
+    ? "按来源设备：该设备的全部外网流量进入代理（按订阅规则判断直连/代理）"
+    : "按目标地址：只有访问这些 IP 的流量进入代理";
+  $("mainTitle").textContent = "代理转发：" + (s.enabled ? "已开启" : "已关闭");
+  $("mainDesc").textContent = s.enabled
+    ? (mk === "src" ? "路由器正在把列表内设备的全部外网流量引流到本机代理。" : "路由器正在把列表内目标 IP 的流量引流到本机代理。")
+    : (mk === "src" ? "开启后，只有下方列表里的设备（来源 IP）的流量会被路由器引流到本机代理。" : "开启后，只有下方列表里的目标 IP 会被路由器引流到本机代理。");
+  setText("mRule", s.enabled ? (ruleOn ? "已生效" : "已保存但规则未生效") : "未启用", s.enabled ? (ruleOn ? "ok" : "warn") : "");
+  setText("mProxy", (s.proxy_online ? "在线" : "未监听") + " :" + (s.proxy_port || ""), s.proxy_online ? "ok" : "bad");
+  setText("mTun", s.tun || "未检测到", s.tun ? "ok" : "bad");
+  setText("mIps", router.ips != null ? String(router.ips) : "—", router.ips != null && Number(router.ips) === s.ips.length ? "ok" : "warn");
+
+  const body = $("ipBody"); const ips = s.ips || [];
+  $("ipEmpty").style.display = ips.length ? "none" : "block";
+  body.innerHTML = ips.map((i) => `
+    <tr>
+      <td class="ip">${esc(i.ip)}</td>
+      <td>${esc(i.note || "")}</td>
+      <td><span class="at">${esc(i.at || "")}</span></td>
+      <td style="text-align:right"><button class="danger" data-remove="${esc(i.ip)}" ${busy ? "disabled" : ""}>删除</button></td>
+    </tr>`).join("");
+
+  $("log").textContent = (s.events || []).slice().reverse().join("\n") || "（暂无日志）";
+
+  if (!last._cfgLoaded) loadConfig();
+}
+
+async function refresh(force) {
+  try { render(await api("/api/status" + (force ? "?force=1" : ""))); } catch (e) { /* 后端重启时静默 */ }
+  loadStats();
+}
+
+async function loadConfig() {
+  try {
+    const c = await api("/api/config");
+    $("cfgHost").value = c.router_host || ""; $("cfgUser").value = c.router_user || "";
+    $("cfgProxyIp").value = c.proxy_ip || ""; $("cfgPort").value = c.proxy_port || "";
+    $("cfgLan").value = c.lan_if || ""; last._cfgLoaded = true; last.config = c;
+    $("cfgPanelHost").value = c.panel_host || "0.0.0.0"; $("cfgPanelPort").value = c.panel_port || 10146;
+    $("cfgWebUser").value = c.webui_user || "";
+    if (last) render(last);
+  } catch (e) { toast(e.message, true); }
+}
+
+async function act(fn) {
+  if (busy) return;
+  busy = true; if (last) render(last);
+  try { const r = await fn(); if (r && r.events) render(r); toast("操作成功"); }
+  catch (e) { toast(e.message, true); await refresh(); }
+  finally { busy = false; if (last) render(last); }
+}
+
+$("toggle").addEventListener("change", (e) => {
+  const want = e.target.checked; e.target.checked = !want;
+  act(() => POST("/api/toggle", { enabled: want }));
+});
+$("matchSel").addEventListener("change", (e) => {
+  const m = e.target.value;
+  act(() => POST("/api/match", { match: m }));
+});
+$("addForm").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const ip = $("ipInput").value.trim(); if (!ip) return;
+  act(async () => { const r = await POST("/api/ip/add", { ip, note: $("noteInput").value.trim() }); $("ipInput").value = ""; $("noteInput").value = ""; return r; });
+});
+$("ipBody").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-remove]"); if (!b) return;
+  const ip = b.getAttribute("data-remove");
+  if (!confirm("从分流列表删除 " + ip + " ？")) return;
+  act(() => POST("/api/ip/remove", { ip }));
+});
+$("cfgForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const body = {
+    router_host: $("cfgHost").value.trim(), router_user: $("cfgUser").value.trim(),
+    proxy_ip: $("cfgProxyIp").value.trim(), proxy_port: Number($("cfgPort").value),
+    lan_if: $("cfgLan").value.trim() || "br-lan",
+    panel_host: $("cfgPanelHost").value.trim() || "0.0.0.0",
+    panel_port: Number($("cfgPanelPort").value) || 10146,
+  };
+  const pw = $("cfgPass").value; if (pw) body.password = pw;
+  const wpw = $("cfgWebPass").value; if (wpw) body.webui_password = wpw;
+  try { await POST("/api/config", body); $("cfgPass").value = ""; $("cfgPass").placeholder = "已设置（留空表示不修改）"; $("cfgWebPass").value = ""; toast("设置已保存"); await refresh(); loadConfig(); }
+  catch (err) { toast(err.message, true); }
+});
+$("btnRefresh").addEventListener("click", () => refresh(true).then(() => toast("已刷新")));
+
+async function loadNodes() {
+  try {
+    const d = await api("/api/nodes");
+    const sel = $("nodeSel");
+    sel.innerHTML = (d.nodes || []).map((n) => `<option value="${esc(n.name)}">${esc(n.name)}${n.delay ? " (" + n.delay + "ms)" : ""}</option>`).join("");
+    sel.value = d.now || "";
+    if (d.mode) $("modeSel").value = d.mode;
+    $("nodeInfo").textContent = "当前节点：" + (d.now || "—") + "（分组 " + d.group + "，共 " + (d.nodes || []).length + " 项）";
+  } catch (e) { $("nodeInfo").textContent = "读取节点失败：" + e.message; }
+}
+
+async function loadStats() {
+  try {
+    const s = await api("/api/stats");
+    $("statDown").textContent = fmtBytes(s.downSpeed) + "/s";
+    $("statUp").textContent = fmtBytes(s.upSpeed) + "/s";
+    $("statDownTotal").textContent = fmtBytes(s.downloadTotal);
+    $("statUpTotal").textContent = fmtBytes(s.uploadTotal);
+    $("statConns").textContent = s.count;
+    $("statAt").textContent = "mihomo " + new Date(s.at * 1000).toLocaleTimeString();
+    const rows = s.connections || [];
+    $("connEmpty").style.display = rows.length ? "none" : "block";
+    $("connBody").innerHTML = rows.map((c) => `
+      <tr>
+        <td class="ip" style="font-size:12px;white-space:normal">${esc(c.network || "")} ${esc(c.host || "")}${c.port ? ":" + esc(c.port) : ""}</td>
+        <td style="font-size:12px">${esc(c.chain || "")}<br><span class="at">${esc(c.rule || "")}${c.rulePayload ? "(" + esc(c.rulePayload) + ")" : ""}</span></td>
+        <td style="text-align:right;font-size:12px">${fmtBytes(c.upload)}</td>
+        <td style="text-align:right;font-size:12px">${fmtBytes(c.download)}</td>
+      </tr>`).join("");
+  } catch (e) { /* 统计暂不可用时静默 */ }
+}
+
+$("btnNodesRefresh").addEventListener("click", () => loadNodes().then(() => toast("节点已刷新")));
+$("btnNode").addEventListener("click", async () => {
+  const name = $("nodeSel").value; if (!name) return;
+  try { await POST("/api/node", { name }); toast("已切换到 " + name); await loadNodes(); }
+  catch (e) { toast(e.message, true); }
+});
+$("btnDelay").addEventListener("click", async () => {
+  const name = $("nodeSel").value;
+  $("nodeInfo").textContent = "测速中…";
+  try { const r = await POST("/api/delay", { name }); $("nodeInfo").textContent = "节点：" + r.name + " · 延迟 " + (r.delay || "超时") + " ms"; }
+  catch (e) { $("nodeInfo").textContent = "测速失败：" + e.message; toast("测速失败", true); }
+});
+$("btnMode").addEventListener("click", async () => {
+  try { const r = await POST("/api/mode", { mode: $("modeSel").value }); toast("路由模式：" + r.mode); }
+  catch (e) { toast(e.message, true); }
+});
+$("btnClearConns").addEventListener("click", async () => {
+  if (!confirm("清空 mihomo 当前所有连接？")) return;
+  try { await POST("/api/connections/clear"); toast("已清空"); loadStats(); }
+  catch (e) { toast(e.message, true); }
+});
+$("btnStatsRefresh").addEventListener("click", () => loadStats().then(() => toast("已刷新")));
+
+refresh(); loadConfig(); loadNodes();
+setInterval(refresh, 4000);
+</script>
+</body>
+</html>

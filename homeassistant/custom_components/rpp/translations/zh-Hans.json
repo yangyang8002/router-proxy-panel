@@ -1,0 +1,23 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "连接路由器分流面板 (RPP)",
+        "description": "填写 Router Proxy Panel 面板的地址与 WebUI 登录账号（HTTP Basic Auth）。",
+        "data": {
+          "url": "面板地址",
+          "username": "用户名",
+          "password": "密码"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "无法连接面板，请检查地址与网络",
+      "auth": "用户名或密码错误",
+      "unknown": "未知错误"
+    },
+    "abort": {
+      "already_configured": "该面板已经配置过了"
+    }
+  }
+}
