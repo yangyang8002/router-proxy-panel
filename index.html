@@ -145,11 +145,12 @@
       </form>
       <div style="max-height:290px;overflow:auto">
         <table>
-          <thead><tr><th id="thIp">目标 IP / CIDR</th><th>备注</th><th>添加时间</th><th></th></tr></thead>
+          <thead><tr><th id="thIp">目标 IP / CIDR</th><th>备注</th><th>节点（可选）</th><th>添加时间</th><th></th></tr></thead>
           <tbody id="ipBody"></tbody>
         </table>
         <div class="empty" id="ipEmpty">还没有添加目标 IP</div>
       </div>
+      <div class="hint" style="margin:8px 0 0">每行可为该 IP 单独选择代理节点（留空＝跟随「代理节点与模式」里的主组当前节点）；「来源设备」模式下仅普通 IPv4 可单独选节点，修改即时生效。</div>
       <details class="settings">
         <summary>⚙ 连接设置（路由器地址 / 本机 IP / 密码）</summary>
         <form id="cfgForm" class="formgrid">
@@ -157,6 +158,7 @@
           <label>SSH 用户名<input type="text" id="cfgUser" autocomplete="off"></label>
           <label>代理主机 IP（路由器能访问到的地址）<input type="text" id="cfgProxyIp" autocomplete="off"></label>
           <label>代理主机端口（mihomo mixed 端口）<input type="number" id="cfgPort" min="1" max="65535"></label>
+          <label>代理主机 SSH 端口（每 IP 节点同步；默认 22）<input type="number" id="cfgProxySshPort" min="1" max="65535"></label>
           <label>LAN 接口<input type="text" id="cfgLan" autocomplete="off"></label>
           <label>路由器 SSH 密码<input type="password" id="cfgPass" placeholder="留空表示不修改" autocomplete="new-password"></label>
           <label>面板监听地址（0.0.0.0 = 局域网可访问）<input type="text" id="cfgPanelHost" autocomplete="off"></label>
@@ -218,6 +220,7 @@
     <ol class="steps">
       <li><b>代理主机</b> 已运行 mihomo（systemd 开机自启）并启用了 REDIRECT(7893)/TPROXY(7895) 规则；订阅由主机上的定时器自动更新。</li>
       <li>流量出站走订阅规则：列表里的 IP 匹配到 <b>GEOIP,CN → DIRECT</b> 时仍会直连，其余走代理组；如需强制走代理请选对节点。</li>
+      <li><b>每 IP 节点</b>：在 IP 列表的「节点」下拉里给某条 IP 单独指定节点（留空＝跟随主组当前节点），修改后即时生效；底层是路由器给每台设备 SNAT 一个虚拟源地址 + mihomo 的 SRC-IP-CIDR 规则（需在「连接设置」填好代理主机 SSH 端口）。</li>
       <li>先选「匹配方式」（来源设备 / 目标 IP）再添加 IP，打开上面的总开关即可。关闭时路由器规则会被完整清除（代理主机上的 mihomo 不受影响）。</li>
     </ol>
   </section>
@@ -227,7 +230,7 @@
 
 <script>
 "use strict";
-let last = null, busy = false, toastTimer = null;
+let last = null, busy = false, toastTimer = null, NODE_NAMES = [];
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const fmtBytes = (n) => {
@@ -255,6 +258,13 @@ const POST = (path, body) => api(path, { method: "POST", headers: { "Content-Typ
 
 function setText(id, text, cls) {
   const el = $(id); el.textContent = text; el.className = "v" + (cls ? " " + cls : "");
+}
+
+function nodeOpts(cur) {
+  let h = '<option value="">默认（跟随主组）</option>';
+  for (const n of NODE_NAMES) h += `<option value="${esc(n)}"${n === cur ? " selected" : ""}>${esc(n)}</option>`;
+  if (cur && !NODE_NAMES.includes(cur)) h += `<option value="${esc(cur)}" selected>${esc(cur)}（当前）</option>`;
+  return h;
 }
 
 function render(s) {
@@ -293,6 +303,7 @@ function render(s) {
     <tr>
       <td class="ip">${esc(i.ip)}</td>
       <td>${esc(i.note || "")}</td>
+      <td><select class="ipnode" data-ip="${esc(i.ip)}" ${busy ? "disabled" : ""} style="background:#0b1222;border:1px solid #2a3752;color:var(--txt);border-radius:8px;padding:5px 6px;font-size:12px;max-width:160px">${nodeOpts(i.node || "")}</select></td>
       <td><span class="at">${esc(i.at || "")}</span></td>
       <td style="text-align:right"><button class="danger" data-remove="${esc(i.ip)}" ${busy ? "disabled" : ""}>删除</button></td>
     </tr>`).join("");
@@ -312,6 +323,7 @@ async function loadConfig() {
     const c = await api("/api/config");
     $("cfgHost").value = c.router_host || ""; $("cfgUser").value = c.router_user || "";
     $("cfgProxyIp").value = c.proxy_ip || ""; $("cfgPort").value = c.proxy_port || "";
+    $("cfgProxySshPort").value = c.proxy_ssh_port || 22;
     $("cfgLan").value = c.lan_if || ""; last._cfgLoaded = true; last.config = c;
     $("cfgPanelHost").value = c.panel_host || "0.0.0.0"; $("cfgPanelPort").value = c.panel_port || 10146;
     $("cfgWebUser").value = c.webui_user || "";
@@ -346,11 +358,17 @@ $("ipBody").addEventListener("click", (e) => {
   if (!confirm("从分流列表删除 " + ip + " ？")) return;
   act(() => POST("/api/ip/remove", { ip }));
 });
+$("ipBody").addEventListener("change", (e) => {
+  const sel = e.target.closest(".ipnode"); if (!sel) return;
+  const ip = sel.getAttribute("data-ip");
+  act(() => POST("/api/ip/node", { ip, node: sel.value }));
+});
 $("cfgForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   const body = {
     router_host: $("cfgHost").value.trim(), router_user: $("cfgUser").value.trim(),
     proxy_ip: $("cfgProxyIp").value.trim(), proxy_port: Number($("cfgPort").value),
+    proxy_ssh_port: Number($("cfgProxySshPort").value) || 22,
     lan_if: $("cfgLan").value.trim() || "br-lan",
     panel_host: $("cfgPanelHost").value.trim() || "0.0.0.0",
     panel_port: Number($("cfgPanelPort").value) || 10146,
@@ -370,6 +388,8 @@ async function loadNodes() {
     sel.value = d.now || "";
     if (d.mode) $("modeSel").value = d.mode;
     $("nodeInfo").textContent = "当前节点：" + (d.now || "—") + "（分组 " + d.group + "，共 " + (d.nodes || []).length + " 项）";
+    NODE_NAMES = (d.nodes || []).map((n) => n.name).filter((n) => !/(剩余流量|套餐到期|官网|永久地址|最新地址|导航|节点少|公告|需要代理)/.test(n));
+    if (last) render(last);
   } catch (e) { $("nodeInfo").textContent = "读取节点失败：" + e.message; }
 }
 

@@ -15,10 +15,12 @@
   - `src` 来源设备模式：按**来源 IP** 匹配（手机、电脑等整个设备的流量走代理）；
   - `dst` 目标 IP 模式：按**目标 IP** 匹配（只有访问指定地址的流量走代理）。
 - **代理节点管理**：下拉切换节点、测当前节点延迟、切换 rule/global/direct 路由模式、清空连接。
+- **每 IP 单独选节点**：IP 列表每行有「节点」下拉，可为该 IP 单独指定代理节点（留空＝跟随主组当前节点），修改即时热重载。
+  `src` 模式经「路由器 SNAT 虚拟源地址 + mihomo `SRC-IP-CIDR` 规则」实现；`dst` 模式用 `IP-CIDR` 规则。
 - **实时统计**：实时上下行速率、累计流量、活跃连接数、活跃连接 Top 12、代理节点列表。
 - **看门狗（fail-open）**：每 5 秒探测代理端口，并经 mihomo mixed 端口端到端探测上游（`https://www.gstatic.com/generate_204`）。
   端口不可达、或上游节点全部失败（如订阅到期）都会自动摘除路由器规则并标记 `paused`（列表内设备回退直连，不会整体断网）；
-  连续 2 次探测确认后才会摘除（防抖），恢复后自动重新挂上。
+  连续 3 次探测确认后才会摘除（防抖），恢复后自动重新挂上。
 - **路由器规则自愈**：规则脚本幂等重建；cron 每分钟 `ensure`，路由器重启 / 接口重拨后自动恢复。
 - **源头防回环**：`src` 模式自动排除私网/组播/回环目的地址，并排除「路由器当前 WAN 公网 IP」，让 DDNS、端口映射回流访问不会被误送代理。
 - **WebUI 密码保护**：HTTP Basic Auth；密码以 PBKDF2-HMAC-SHA256 哈希保存；`Host` 头白名单。
@@ -62,6 +64,7 @@ router-proxy-panel/
 │   ├── mihomo-build-config.py         # 订阅 YAML → mihomo 配置（加入 REDIRECT/TPROXY/sniffer 等）
 │   ├── mihomo-tproxy.service          # 透明代理规则 unit
 │   ├── mihomo-tproxy.sh               # TCP REDIRECT + UDP TPROXY iptables/ip rule 规则
+│   ├── rpp-perip-apply.py             # 每 IP 节点规则：写 config 顶部 → mihomo -t 校验 → 热重载
 │   ├── mihomo-sub-update.{service,sh,timer}  # 每日自动更新订阅并重启 mihomo
 │   └── mihomo-select.py               # 命令行切换/列出节点（与面板功能重合，可选）
 ├── homeassistant/custom_components/rpp/  # Home Assistant 自定义集成源码
@@ -100,6 +103,7 @@ router-proxy-panel/
    cd router-proxy-panel
 
    install -m 755 proxy-host/mihomo-build-config.py /usr/local/sbin/
+   install -m 755 proxy-host/rpp-perip-apply.py /usr/local/sbin/
    install -m 755 proxy-host/mihomo-select.py /usr/local/sbin/mihomo-select
    install -m 755 proxy-host/mihomo-tproxy.sh /usr/local/sbin/
    install -m 755 proxy-host/mihomo-sub-update.sh /usr/local/sbin/
@@ -139,6 +143,8 @@ router-proxy-panel/
    说明：
    - `mihomo-tproxy.sh` 默认网卡 `eth0`，LAN 网段自动从该网卡地址推导（如 `192.168.1.66/24` → `192.168.1.0/24`）；
      如需修改：编辑脚本顶部或用环境变量 `RPP_IN_IF` / `RPP_LAN_NET`（可在 `mihomo-tproxy.service` 里加 `Environment=`）。
+   - `mihomo-tproxy.sh` 还会匹配虚拟源网段 `10.66.0.0/16`（每 IP 节点用；可用 `RPP_ALIAS_NET` 覆盖），
+     需重启 `mihomo-tproxy` 后生效（`systemctl restart mihomo-tproxy && /usr/local/sbin/mihomo-tproxy.sh status`）。
    - `external-controller` 默认监听 `0.0.0.0:9090`（带 secret），方便面板从局域网访问；只允许本机访问可设
      `RPP_EXT_CONTROLLER=127.0.0.1:9090` 后再构建配置。
    - 如果主机上已有 DNS 服务占用 `:53`（例如 AdGuard Home），mihomo 的 DNS 已改为监听 `127.0.0.1:1053`，互不冲突。
@@ -242,14 +248,18 @@ which ipset iptables ip;  mkdir -p /data && df -k /data
 | `mihomo_secret` | 空 | mihomo API secret（与代理主机 `/etc/mihomo/api_secret` 相同） |
 | `proxy_group` | 空 | mihomo 中主代理组名称；留空自动取第一个非 `GLOBAL` 的 Selector 组 |
 | `health_url` | 空 | 可选；看门狗端到端探测用的 URL（默认 `https://www.gstatic.com/generate_204`） |
+| `proxy_ssh_port` / `proxy_ssh_user` | `22` / `root` | 每 IP 节点同步：SSH 到代理主机的端口 / 用户（密码沿用路由器 SSH 密码；端口按实际填，如 `38888`） |
 | `webui_user` / `webui_password_hash` | 空 | 面板登录用户名 / PBKDF2 哈希（由面板写入，不存明文） |
 | `password_dpapi` | 空 | 路由器 SSH 密码的 Windows DPAPI 密文（由面板写入） |
 
 `state.json`（运行时状态）：
 
 ```json
-{ "enabled": true, "match": "src", "ips": [ { "ip": "192.168.1.23", "note": "", "at": "2026-01-01 00:00" } ] }
+{ "enabled": true, "match": "src", "ips": [ { "ip": "192.168.1.23", "note": "", "at": "2026-01-01 00:00", "node": "香港 01" } ] }
 ```
+
+`node` 可选（省略/空＝跟随主组当前节点）。同步到代理主机的文件：`/etc/mihomo/rpp_perip.json`（期望规则列表）、
+`/etc/mihomo/rpp_perip.applied`（上次已应用的列表，用于干净替换）。
 
 `proxy-host/api_secret`（不进仓库）：`openssl rand -hex 16` 生成的 mihomo API 密钥。
 `proxy-host/subscription.url`：订阅地址（不进仓库）。
@@ -261,12 +271,13 @@ which ipset iptables ip;  mkdir -p /data && df -k /data
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/status[?force=1]` | 面板状态：enabled / paused / ips / match / router 规则状态 / proxy_online / tun / events |
+| GET | `/api/status[?force=1]` | 面板状态：enabled / paused / ips（含每 IP 的 `node`）/ match / perip_rules / router 规则状态 / proxy_online / proxy_usable / tun / events |
 | GET | `/api/config` | 连接设置（不返回密码、secret、哈希） |
 | POST | `/api/config` | 修改设置（含 `password`=路由器 SSH 密码、`webui_user`/`webui_password`） |
 | POST | `/api/toggle {enabled}` | 开启 / 关闭代理转发 |
 | POST | `/api/ip/add {ip, note}` | 添加 IP 或 CIDR（自动校验并向路由器 apply） |
 | POST | `/api/ip/remove {ip}` | 删除 IP |
+| POST | `/api/ip/node {ip, node}` | 给某个 IP 单独指定节点（`node` 留空＝跟随主组）；同步到代理主机并热重载 mihomo |
 | POST | `/api/match {match: "src"\|"dst"}` | 切换匹配方式（先 clear 再 apply） |
 | GET | `/api/nodes` | 代理组当前节点、节点列表（含延迟）、路由模式 |
 | POST | `/api/node {name}` | 切换节点 |
@@ -287,6 +298,14 @@ which ipset iptables ip;  mkdir -p /data && df -k /data
   「私网目的不接管 + FORWARD 默认 DROP」把它丢掉。WAN IP 每次 apply 时从 `ip -4 -o addr show scope global`
   动态获取，PPPoE 重拨换 IP 后 cron 每分钟的 `ensure` 会刷新。
 - **`dst` 模式**：`ipset` 匹配目的地址，直接 MARK。
+- **每 IP 选节点**：`src` 模式下，路由器为每个普通 IPv4 条目 SNAT 到独立虚拟源地址 `10.66.<第3段>.<第4段>/32`
+  （`POSTROUTING -s <ip>/32 -o br-lan -m mark --mark 0x1f4 -m comment --comment "RPP-PERIP:rpp" -j SNAT --to-source 10.66.a.b`，
+  仅标记流量，优先于兜底 MASQUERADE；虚拟地址 `ip addr add 10.66.a.b/32 dev br-lan`）。代理主机的 `mihomo-tproxy.sh`
+  额外匹配 `10.66.0.0/16` 源进 `RPP_REDIR` / `RPP_TPROXY`。面板把「每 IP 节点」写成 mihomo 规则
+  `SRC-IP-CIDR,10.66.a.b/32,<节点>` 并**插在 `rules` 最前面**（`/etc/mihomo/rpp_perip.json` → `rpp-perip-apply.py`
+  `mihomo -t` 校验后经 controller 热重载；已应用列表记在 `rpp_perip.applied`，便于替换/删除而不动订阅规则）。
+  `dst` 模式无需虚拟源地址，直接生成 `IP-CIDR,<目标>,<节点>`。`mihomo-build-config.py` 在每日订阅重建时也会把
+  `rpp_perip.json` 的规则重新插到最前（节点已不存在则自动忽略）。
 - **代理主机侧**：`nat PREROUTING -i <lan_if> -s <lan_net> -p tcp` 走 `RPP_REDIR`（先 RETURN 私网目的）→
   `REDIRECT --to-ports 7893` 给 mihomo `redir-port`；`mangle PREROUTING` 的 UDP 同理由 `RPP_TPROXY` →
   `TPROXY --on-port 7895 --tproxy-mark 0x1fc`，配合 `ip rule fwmark 0x1fc lookup 173` + `ip route local default dev lo table 173`。
@@ -297,7 +316,8 @@ which ipset iptables ip;  mkdir -p /data && df -k /data
 - **看门狗（fail-open）**：每 5 s 先探测 `proxy_ip:proxy_port`（mixed）TCP；在线时再经该 mixed 端口做端到端探测
   （默认 `https://www.gstatic.com/generate_204`，`health_url` 可改，结果缓存 15 s）。端口不可达，或**端口在线但上游节点
   全部失败**（典型：订阅到期 / 节点全挂）→ 自动 `rpp.sh clear` 并写 `paused`，列表内设备回退直连而不是整体断网；
-  连续 2 次探测失败才摘除（防抖），恢复后自动重新 `apply`。`/api/status` 的 `proxy_usable` 给出最近一次探测结果。
+  连续 3 次探测失败才摘除（防抖；探测超时 8 s、缓存 15 s，mihomo 重载后会清零计数），恢复后自动重新 `apply`。
+  `/api/status` 的 `proxy_usable` 给出最近一次探测结果。
 - **路由器脚本自愈**：脚本每次 `apply` 先清理旧链/旧规则再重建（`iptables -S` 按注释匹配删除），
   因此可重复执行、重启后由 cron `ensure` 恢复。
 - **IPv6**：不拦截、不代理，按系统原路由直连（没有 ip6tables 规则）。
@@ -314,6 +334,13 @@ which ipset iptables ip;  mkdir -p /data && df -k /data
 - mihomo 的 mixed/redir/tproxy 端口默认无认证且 `allow-lan`；请只在内网使用，不要把 7890/7893/7895 暴露到公网。
 - IPv6 未被代理，因此访问 IPv6 优先的站点可能绕过代理直连。
 - 订阅由代理主机 `/etc/mihomo/subscription.url` 提供，面板不负责拉订阅；面板只切节点/模式、改 IP 列表。
+- **每 IP 节点**：`src` 模式只支持**普通 IPv4**（CIDR 条目不支持单独选节点）；虚拟源地址为 `10.66.<o3>.<o4>/32`，
+  因此列表里不能有「后两段相同」的两个 IPv4（如 `192.168.31.5` 与 `192.168.32.5` 会撞 `10.66.31.5`）；选中的节点会作用于
+  该设备**全部流量**（含它发往公共 DNS 的查询）；节点名不能含逗号。`dst` 模式支持普通 IP 与 CIDR。
+  修改后 mihomo 会热重载（约 1 s 内生效）。
+- 每 IP 节点同步需要面板能 SSH 到代理主机：在「连接设置」填对 `proxy_ssh_port`（默认 22；本机实测为 38888），
+  用户 `proxy_ssh_user`（默认 root），密码沿用路由器 SSH 密码（DPAPI 共用）。未配置/连不上时 `/api/ip/node` 会报错，
+  其它功能不受影响。
 
 ## 稳定性与内网通信效率建议
 

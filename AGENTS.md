@@ -67,7 +67,7 @@ cd router-proxy-panel
 
 # 2.2 复制文件到代理主机（把 PORT/USER 换成实际值）
 scp -P $PROXY_SSH_PORT proxy-host/mihomo-build-config.py proxy-host/mihomo-select.py \
-    proxy-host/mihomo-tproxy.sh proxy-host/mihomo-sub-update.sh \
+    proxy-host/mihomo-tproxy.sh proxy-host/mihomo-sub-update.sh proxy-host/rpp-perip-apply.py \
     $PROXY_SSH_USER@$PROXY_HOST:/usr/local/sbin/
 scp -P $PROXY_SSH_PORT proxy-host/mihomo.service proxy-host/mihomo-tproxy.service \
     proxy-host/mihomo-sub-update.service proxy-host/mihomo-sub-update.timer \
@@ -77,7 +77,8 @@ scp -P $PROXY_SSH_PORT proxy-host/mihomo.service proxy-host/mihomo-tproxy.servic
 ```bash
 # 2.3 在代理主机上执行（ssh 登录后）
 chmod 755 /usr/local/sbin/mihomo-build-config.py /usr/local/sbin/mihomo-select \
-          /usr/local/sbin/mihomo-tproxy.sh /usr/local/sbin/mihomo-sub-update.sh
+          /usr/local/sbin/mihomo-tproxy.sh /usr/local/sbin/mihomo-sub-update.sh \
+          /usr/local/sbin/rpp-perip-apply.py
 python3 -c "import yaml" 2>/dev/null || apt-get install -y python3-yaml
 mkdir -p /etc/mihomo && chmod 700 /etc/mihomo
 if [ ! -s /etc/mihomo/api_secret ]; then openssl rand -hex 16 > /etc/mihomo/api_secret; chmod 600 /etc/mihomo/api_secret; fi
@@ -118,7 +119,8 @@ Copy-Item config.example.json config.json
 ```
 
 需要写入的关键值：`router_host=$ROUTER_HOST`、`proxy_ip=$PROXY_HOST`、`mihomo_url=http://$PROXY_HOST:9090`、
-`mihomo_secret=<API_SECRET>`、`lan_if=$ROUTER_LAN_IF`。`password_dpapi` 与 `webui_*` 不要手填，交给面板生成。
+`mihomo_secret=<API_SECRET>`、`lan_if=$ROUTER_LAN_IF`、`proxy_ssh_port=$PROXY_SSH_PORT`（每 IP 节点同步用；密码与路由器 SSH 密码相同）。
+`password_dpapi` 与 `webui_*` 不要手填，交给面板生成。
 
 ```powershell
 # 3.1 设置路由器 SSH 密码（DPAPI 加密落盘）；经 stdin 传入，避免出现在命令行参数/进程列表里
@@ -173,6 +175,9 @@ python app.py
   ```
 
 - 面板「数据统计」的活跃连接 / 速率有变化；mihomo 日志出现对应连接。
+- 每 IP 节点（可选）：临时给测试 IP 选一个节点，`GET /api/status` 的 `perip_rules` 应出现 `SRC-IP-CIDR,10.66.a.b/32,<节点>`，
+  代理主机 `/etc/mihomo/config.yaml` 的 `rules[0]` 为该规则，`journalctl -u mihomo` 出现 `match SrcIPCIDR(10.66.a.b/32) using <节点>`；
+  测完把测试 IP 的节点清空（或删除测试 IP）。
 - 看门狗（可选，会影响在用设备）：`systemctl stop mihomo` → 5 秒内面板应显示已摘除并 `paused`；`systemctl start mihomo` → 自动恢复。**执行前告知用户**。
 - 不要验证时把本机 IP 留在列表里——验证完删掉临时条目，恢复用户原始列表。
 

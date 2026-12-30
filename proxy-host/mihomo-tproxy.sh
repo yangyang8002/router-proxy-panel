@@ -27,6 +27,10 @@ fi
 # private / special-purpose destinations must never be captured
 EXCLUDE="0.0.0.0/8 10.0.0.0/8 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 224.0.0.0/4 240.0.0.0/4"
 
+# Per-device virtual source addresses allocated by the router for per-IP node selection
+# (router SNATs each listed device to 10.66.<o3>.<o4>; mihomo then matches SRC-IP-CIDR rules).
+ALIAS_NET="${RPP_ALIAS_NET:-10.66.0.0/16}"
+
 apply() {
     # --- UDP: TPROXY ---
     ip rule show | grep -q "fwmark $MARK lookup $TABLE" || ip rule add fwmark $MARK lookup $TABLE
@@ -40,6 +44,8 @@ apply() {
     iptables -t mangle -A RPP_TPROXY -p udp -j TPROXY --on-port "$TPROXY_PORT" --tproxy-mark "$MARK"
     iptables -t mangle -C PREROUTING -i "$IN_IF" -s "$SRC_NET" -p udp -j RPP_TPROXY 2>/dev/null || \
         iptables -t mangle -I PREROUTING 1 -i "$IN_IF" -s "$SRC_NET" -p udp -j RPP_TPROXY
+    iptables -t mangle -C PREROUTING -i "$IN_IF" -s "$ALIAS_NET" -p udp -j RPP_TPROXY 2>/dev/null || \
+        iptables -t mangle -I PREROUTING 1 -i "$IN_IF" -s "$ALIAS_NET" -p udp -j RPP_TPROXY
 
     # --- TCP: REDIRECT to redir-port ---
     iptables -t nat -N RPP_REDIR 2>/dev/null || true
@@ -50,15 +56,19 @@ apply() {
     iptables -t nat -A RPP_REDIR -p tcp -j REDIRECT --to-ports "$REDIR_PORT"
     iptables -t nat -C PREROUTING -i "$IN_IF" -s "$SRC_NET" -p tcp -j RPP_REDIR 2>/dev/null || \
         iptables -t nat -I PREROUTING 1 -i "$IN_IF" -s "$SRC_NET" -p tcp -j RPP_REDIR
+    iptables -t nat -C PREROUTING -i "$IN_IF" -s "$ALIAS_NET" -p tcp -j RPP_REDIR 2>/dev/null || \
+        iptables -t nat -I PREROUTING 1 -i "$IN_IF" -s "$ALIAS_NET" -p tcp -j RPP_REDIR
 
     echo "mihomo-tproxy: applied (tcp redir :$REDIR_PORT, udp tproxy :$TPROXY_PORT, mark $MARK table $TABLE)"
 }
 
 clear() {
     while iptables -t mangle -D PREROUTING -i "$IN_IF" -s "$SRC_NET" -p udp -j RPP_TPROXY 2>/dev/null; do :; done
+    while iptables -t mangle -D PREROUTING -i "$IN_IF" -s "$ALIAS_NET" -p udp -j RPP_TPROXY 2>/dev/null; do :; done
     iptables -t mangle -F RPP_TPROXY 2>/dev/null
     iptables -t mangle -X RPP_TPROXY 2>/dev/null
     while iptables -t nat -D PREROUTING -i "$IN_IF" -s "$SRC_NET" -p tcp -j RPP_REDIR 2>/dev/null; do :; done
+    while iptables -t nat -D PREROUTING -i "$IN_IF" -s "$ALIAS_NET" -p tcp -j RPP_REDIR 2>/dev/null; do :; done
     iptables -t nat -F RPP_REDIR 2>/dev/null
     iptables -t nat -X RPP_REDIR 2>/dev/null
     ip rule del fwmark "$MARK" lookup "$TABLE" 2>/dev/null
@@ -69,6 +79,8 @@ clear() {
 status() {
     echo "nat_jump=$(iptables -t nat -C PREROUTING -i "$IN_IF" -s "$SRC_NET" -p tcp -j RPP_REDIR 2>/dev/null && echo 1 || echo 0)"
     echo "mangle_jump=$(iptables -t mangle -C PREROUTING -i "$IN_IF" -s "$SRC_NET" -p udp -j RPP_TPROXY 2>/dev/null && echo 1 || echo 0)"
+    echo "nat_jump_alias=$(iptables -t nat -C PREROUTING -i "$IN_IF" -s "$ALIAS_NET" -p tcp -j RPP_REDIR 2>/dev/null && echo 1 || echo 0)"
+    echo "mangle_jump_alias=$(iptables -t mangle -C PREROUTING -i "$IN_IF" -s "$ALIAS_NET" -p udp -j RPP_TPROXY 2>/dev/null && echo 1 || echo 0)"
     echo "iprule=$(ip rule show | grep -c "fwmark $MARK lookup $TABLE")"
     echo "local_route=$(ip route show table "$TABLE" 2>/dev/null | grep -c '^local default dev lo')"
     echo "redir_rule=$(iptables -t nat -S RPP_REDIR 2>/dev/null | grep -c REDIRECT)"

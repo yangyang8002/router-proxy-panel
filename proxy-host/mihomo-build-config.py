@@ -4,6 +4,7 @@
 Usage: mihomo-build-config.py <subscription.yaml> <out-config.yaml>
 Adds redir-port/tproxy-port, sniffer, loopback DNS listen (in case another DNS service owns :53).
 """
+import json
 import os
 import sys
 
@@ -49,6 +50,28 @@ c["sniffer"] = {
 prof = c.setdefault("profile", {})
 prof["store-selected"] = True
 prof["store-fake-ip"] = True
+
+# --- per-IP node selection rules (managed by the panel; see README) ---
+# /etc/mihomo/rpp_perip.json: {"rules": ["SRC-IP-CIDR,10.66.31.193/32,<node>", ...]}
+# The previous list is tracked in /etc/mihomo/rpp_perip.applied so rpp-perip-apply.py can replace it cleanly.
+_perip_file = "/etc/mihomo/rpp_perip.json"
+_applied_file = "/etc/mihomo/rpp_perip.applied"
+if os.path.exists(_perip_file):
+    try:
+        with open(_perip_file, encoding="utf-8") as _pf:
+            _want = [str(r) for r in (json.load(_pf).get("rules") or [])]
+    except Exception as _e:  # noqa: BLE001
+        print("ignore bad perip file:", _e)
+        _want = []
+    _names = {str(p.get("name")) for p in (c.get("proxies") or [])}
+    _names |= {str(g.get("name")) for g in (c.get("proxy-groups") or [])}
+    _keep = [r for r in _want if r.split(",")[-1] in _names]
+    if _keep:
+        c["rules"] = _keep + list(c.get("rules") or [])
+    with open(_applied_file, "w", encoding="utf-8") as _af:
+        json.dump({"rules": _keep}, _af, ensure_ascii=False)
+    if _keep:
+        print("per-ip rules prepended:", len(_keep))
 
 with open(dst, "w", encoding="utf-8", newline="\n") as f:
     yaml.safe_dump(c, f, allow_unicode=True, sort_keys=False, width=100000)

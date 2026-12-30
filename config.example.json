@@ -13,6 +13,8 @@
   "proxy_mode": "tproxy",
   "mihomo_url": "http://192.168.1.66:9090",
   "mihomo_secret": "",
+  "proxy_ssh_port": 22,
+  "proxy_ssh_user": "root",
   "proxy_group": "",
   "webui_user": "",
   "webui_password_hash": "",

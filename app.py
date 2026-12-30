@@ -50,6 +50,8 @@ DEFAULT_CONFIG = {
     "proxy_mode": "tproxy",         # tproxy: 代理主机上 mihomo 用 REDIRECT/TPROXY；tun: 旧的本机 FlClash TUN 方案
     "mihomo_url": "",               # 留空则用 http://<proxy_ip>:9090
     "mihomo_secret": "",
+    "proxy_ssh_port": 22,             # 每 IP 节点规则同步：SSH 到代理主机的端口（与路由器共用 SSH 密码）
+    "proxy_ssh_user": "root",
     "proxy_group": "",              # 主代理组名；留空自动取第一个非 GLOBAL 的 Selector 组
     "webui_user": "",
     "webui_password_hash": "",
@@ -209,12 +211,35 @@ def router_ssh(cfg, script, timeout=30):
 ROUTER_SH = r"""#!/bin/sh
 # RPP router-side helper. Router only marks + policy-routes; proxying happens on the PC.
 SET=@@SET@@; MARK=@@MARK@@; TABLE=@@TABLE@@; PROXY=@@PROXY@@; LAN=@@LAN@@; MATCH=@@MATCH@@; LANNET=@@LANNET@@
-TAG="RPP:$SET"; DIR=/data/rpp; IPS=$DIR/ips; ENABLED=$DIR/enabled
+TAG="RPP:$SET"; TAG2="RPP-PERIP:$SET"; DIR=/data/rpp; IPS=$DIR/ips; ENABLED=$DIR/enabled
+ALIASES="@@ALIASES@@"   # "ip=alias ip=alias ..." 每设备虚拟源地址（10.66.<o3>.<o4>）
 SET6="${SET}6"
 
 has_mark() { iptables -t mangle -S PREROUTING 2>/dev/null | grep -q "RPP:$SET"; }
 has_nat() { iptables -t nat -S POSTROUTING 2>/dev/null | grep -q "RPP:$SET"; }
 has_fwd() { iptables -S FORWARD 2>/dev/null | grep -q "RPP:$SET"; }
+
+perip_snat() {
+  # 每设备虚拟源地址 + SNAT（mihomo 用 SRC-IP-CIDR,<虚拟源>/32,<节点> 按 IP 选节点）
+  # 只增删差异：cron ensure 每分钟 apply 时不会重建已有规则
+  iptables -t nat -S POSTROUTING 2>/dev/null | grep -F "$TAG2" | while IFS= read -r line; do
+    ip=$(printf '%s\n' "$line" | sed -n 's/.*-s \([0-9.]*\)\/32 .*/\1/p')
+    keep=0
+    for kv in $ALIASES; do
+      [ "${kv%%=*}" = "$ip" ] && keep=1 && break
+    done
+    if [ "$keep" = "0" ]; then
+      spec=$(printf '%s\n' "$line" | sed 's/^-A /-D /')
+      eval iptables -t nat $spec 2>/dev/null || true
+    fi
+  done
+  for kv in $ALIASES; do
+    ip=${kv%%=*}; al=${kv#*=}
+    ip addr add $al/32 dev $LAN 2>/dev/null || true
+    iptables -t nat -C POSTROUTING -o $LAN -m mark --mark $MARK -s "$ip" -m comment --comment "$TAG2" -j SNAT --to-source $al 2>/dev/null || \
+      iptables -t nat -I POSTROUTING 1 -o $LAN -m mark --mark $MARK -s "$ip" -m comment --comment "$TAG2" -j SNAT --to-source $al
+  done
+}
 
 apply() {
   ipset create $SET hash:net -exist || exit 1
@@ -225,6 +250,7 @@ apply() {
       ipset add $SET "$ip" -exist 2>/dev/null || echo "rpp: bad ip $ip"
     done < $IPS
   fi
+  perip_snat
   if [ "$MATCH" = "src" ]; then
     # 来源设备模式：src 命中列表设备 → 先排除局域网/保留/组播地址，再打标记
     # 每次都重建 RPP_PRE：WAN IP 变化后 cron ensure 也能刷新「目的=当前 WAN IP → RETURN」规则；
@@ -282,6 +308,17 @@ clear() {
   done
   iptables -t mangle -F RPP_PRE 2>/dev/null
   iptables -t mangle -X RPP_PRE 2>/dev/null
+  i=0
+  while [ $i -lt 40 ]; do
+    line=$(iptables -t nat -S POSTROUTING 2>/dev/null | grep -F "$TAG2" | head -n 1)
+    [ -n "$line" ] || break
+    spec=$(printf '%s\n' "$line" | sed 's/^-A /-D /')
+    eval iptables -t nat $spec 2>/dev/null || break
+    i=$((i + 1))
+  done
+  for al in $(ip -o addr show dev $LAN 2>/dev/null | sed -n 's/.*inet \(10\.66\.[0-9.]*\)\/32.*/\1/p'); do
+    ip addr del $al/32 dev $LAN 2>/dev/null
+  done
   ip rule del fwmark $MARK lookup $TABLE 2>/dev/null
   ip route flush table $TABLE 2>/dev/null
   ipset destroy $SET 2>/dev/null
@@ -326,12 +363,27 @@ def build_deploy_script(cfg, state):
     if match not in ("src", "dst"):
         match = "dst"
     parts = str(cfg["proxy_ip"]).split(".")
+    # 每设备虚拟源地址（仅 src 模式）：普通 IPv4 条目 → 10.66.<o3>.<o4>
+    alias_items = []
+    if match == "src":
+        for _i in state.get("ips", []):
+            _ip = str(_i.get("ip", ""))
+            if "/" in _ip:
+                continue
+            _p = _ip.split(".")
+            try:
+                _o3, _o4 = int(_p[2]), int(_p[3])
+            except (IndexError, ValueError):
+                continue
+            if 1 <= _o4 <= 254:
+                alias_items.append("%s=10.66.%d.%d" % (_ip, _o3, _o4))
     lannet = ".".join(parts[:3]) + ".0/24" if len(parts) == 4 else "192.168.1.0/24"
     sh = ROUTER_SH
     sh = sh.replace("@@SET@@", cfg["set_name"]).replace("@@MARK@@", cfg["mark"])
     sh = sh.replace("@@TABLE@@", str(cfg["table"])).replace("@@PROXY@@", cfg["proxy_ip"])
     sh = sh.replace("@@LAN@@", cfg["lan_if"])
     sh = sh.replace("@@MATCH@@", match).replace("@@LANNET@@", lannet)
+    sh = sh.replace("@@ALIASES@@", " ".join(alias_items))
     return (
         "mkdir -p /data/rpp\n"
         "cat > /data/rpp/ips <<'RPP_EOF'\n" + ips + "\nRPP_EOF\n"
@@ -347,6 +399,98 @@ def build_deploy_script(cfg, state):
 
 def router_cmd(cfg, action):
     return router_ssh(cfg, f"/data/rpp/rpp.sh {action}\n")
+
+
+def proxy_host_ssh(cfg, script, timeout=60):
+    """SSH 到代理主机（每 IP 节点规则同步用；与路由器共用 SSH 密码/DPAPI，端口 cfg.proxy_ssh_port）。"""
+    tools = os.path.join(BASE, "tools")
+    env = dict(os.environ)
+    env.update({
+        "RP_PASS": get_password(cfg),
+        "SSH_ASKPASS": os.path.join(tools, "askpass.cmd"),
+        "SSH_ASKPASS_REQUIRE": "force",
+        "DISPLAY": "dummy",
+    })
+    cmd = [
+        "ssh",
+        "-o", "UserKnownHostsFile=" + os.path.join(tools, "known_hosts"),
+        "-o", "StrictHostKeyChecking=accept-new",
+        "-o", "HostKeyAlgorithms=+ssh-rsa",
+        "-o", "PreferredAuthentications=password",
+        "-o", "NumberOfPasswordPrompts=1",
+        "-o", "ConnectTimeout=8",
+        "-o", "LogLevel=ERROR",
+        "-p", str(cfg.get("proxy_ssh_port") or 22),
+        f"{cfg.get('proxy_ssh_user') or 'root'}@{cfg['proxy_ip']}",
+        "sh -s",
+    ]
+    try:
+        p = subprocess.run(cmd, input=script.encode("utf-8"), capture_output=True, env=env,
+                           timeout=timeout, creationflags=CREATE_NO_WINDOW)
+    except subprocess.TimeoutExpired:
+        return 124, "ssh 超时"
+    except OSError as e:
+        return 127, f"无法执行 ssh: {e}"
+    return p.returncode, (p.stdout + p.stderr).decode("utf-8", "replace").strip()
+
+
+def perip_aliases(state):
+    """src 模式下普通 IPv4 条目的虚拟源地址：10.66.<o3>.<o4>（与路由器脚本一致）。"""
+    out = {}
+    if state.get("match", "dst") != "src":
+        return out
+    for i in state.get("ips", []):
+        ip = str(i.get("ip", ""))
+        if "/" in ip:
+            continue
+        p = ip.split(".")
+        try:
+            o3, o4 = int(p[2]), int(p[3])
+        except (IndexError, ValueError):
+            continue
+        if 1 <= o4 <= 254:
+            out[ip] = "10.66.%d.%d" % (o3, o4)
+    return out
+
+
+def perip_rules(state):
+    """每 IP 节点 → mihomo 规则列表。
+    src 模式：SRC-IP-CIDR,<虚拟源>/32,<节点>；dst 模式：IP-CIDR,<目标>,<节点>。"""
+    rules = []
+    if state.get("match", "dst") == "src":
+        al = perip_aliases(state)
+        for i in state.get("ips", []):
+            node = str(i.get("node") or "").strip()
+            if node and i.get("ip") in al:
+                rules.append("SRC-IP-CIDR,%s/32,%s" % (al[i["ip"]], node))
+    else:
+        for i in state.get("ips", []):
+            node = str(i.get("node") or "").strip()
+            if node:
+                rules.append("IP-CIDR,%s,%s" % (i["ip"], node))
+    return rules
+
+
+def sync_perip(cfg, state):
+    """把每 IP 节点规则写到代理主机 /etc/mihomo/rpp_perip.json 并调用 rpp-perip-apply.py 热重载。"""
+    if not cfg.get("proxy_ssh_port"):
+        return False
+    rules = perip_rules(state)
+    payload = json.dumps({"rules": rules}, ensure_ascii=False).encode("utf-8")
+    b64 = base64.b64encode(payload).decode("ascii")
+    script = (
+        "set -e\n"
+        "base64 -d > /etc/mihomo/rpp_perip.json <<'RPP_PERIP'\n" + b64 + "\nRPP_PERIP\n"
+        "python3 /usr/local/sbin/rpp-perip-apply.py\n"
+    )
+    rc, out = proxy_host_ssh(cfg, script, timeout=90)
+    if rc != 0:
+        raise RuntimeError("同步每 IP 节点规则失败: " + out[-300:])
+    log("每 IP 节点规则已同步: " + ("; ".join(rules) if rules else "(无)"))
+    # mihomo 刚热重载：清空探测缓存/失败计数，避免重载瞬间的探测失败被算进看门狗
+    _UPSTREAM["at"] = 0.0
+    _UPSTREAM["fails"] = 0
+    return True
 
 
 def parse_status(text):
@@ -410,7 +554,7 @@ def proxy_upstream_ok(cfg, ttl=15.0):
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
         req = urllib.request.Request(cfg.get("health_url") or _HEALTH_URL,
                                      headers={"User-Agent": "RPP-health/1.0"})
-        with opener.open(req, timeout=6) as r:
+        with opener.open(req, timeout=8) as r:
             ok = 200 <= int(getattr(r, "status", 0)) < 400
     except Exception:  # noqa: BLE001
         ok = False
@@ -505,6 +649,7 @@ def full_status(cfg, state, force=False):
         "paused": state.get("paused"),
         "ips": state["ips"],
         "match": state.get("match", "dst"),
+        "perip_rules": perip_rules(state),
         "router": st,
         "router_error": err,
         "proxy_online": online,
@@ -610,8 +755,8 @@ def watchdog_loop():
                     ok = online and tun is not None
                 paused = state.get("paused")
                 if not ok and not paused:
-                    if online and is_tproxy(cfg) and upstream_ok is False and int(_UPSTREAM.get("fails") or 0) < 2:
-                        continue  # 单次失败不算，等下一次探测确认（防抖）
+                    if online and is_tproxy(cfg) and upstream_ok is False and int(_UPSTREAM.get("fails") or 0) < 3:
+                        continue  # 连续失败不足 3 次不算（防抖），等下一次探测确认
                     if not online:
                         reason = "代理端口不可达"
                     elif is_tproxy(cfg) and upstream_ok is False:
@@ -787,6 +932,10 @@ class Handler(BaseHTTPRequestHandler):
                     save_json(STATE_PATH, state)
                     if state["enabled"] and not state.get("paused"):
                         do_apply(cfg, state)
+                    try:
+                        sync_perip(cfg, state)
+                    except Exception as e:  # noqa: BLE001
+                        log(f"每 IP 节点规则同步失败: {e}")
                     log(f"添加 IP: {ip}")
                 elif path == "/api/ip/remove":
                     ip = str(body.get("ip", "")).strip()
@@ -794,7 +943,33 @@ class Handler(BaseHTTPRequestHandler):
                     save_json(STATE_PATH, state)
                     if state["enabled"] and not state.get("paused"):
                         do_apply(cfg, state)
+                    try:
+                        sync_perip(cfg, state)
+                    except Exception as e:  # noqa: BLE001
+                        log(f"每 IP 节点规则同步失败: {e}")
                     log(f"删除 IP: {ip}")
+                elif path == "/api/ip/node":
+                    ip = str(body.get("ip", "")).strip()
+                    node = str(body.get("node", "") or "").strip()
+                    entry = next((i for i in state["ips"] if i["ip"] == ip), None)
+                    if entry is None:
+                        raise ValueError("该 IP 不在列表中")
+                    if node:
+                        if "," in node or "\n" in node or "\r" in node:
+                            raise ValueError("节点名含非法字符")
+                        if state.get("match", "dst") == "src" and "/" in ip:
+                            raise ValueError("来源设备模式下 CIDR 条目不支持单独选节点")
+                        pals = mihomo_api(cfg, "/proxies").get("proxies", {})
+                        gname = proxy_group_name(cfg)
+                        g = pals.get(gname, {})
+                        if node not in (g.get("all") or []):
+                            raise ValueError("节点不在当前代理组: " + node)
+                        entry["node"] = node
+                    else:
+                        entry.pop("node", None)
+                    save_json(STATE_PATH, state)
+                    sync_perip(cfg, state)
+                    log("设置节点: " + ip + " -> " + (node or "默认（跟随主组）"))
                 elif path == "/api/match":
                     want = str(body.get("match", "")).strip()
                     if want not in ("src", "dst"):
@@ -807,6 +982,10 @@ class Handler(BaseHTTPRequestHandler):
                         state.pop("paused", None)
                         if state.get("enabled"):
                             do_apply(cfg, state)
+                        try:
+                            sync_perip(cfg, state)
+                        except Exception as e:  # noqa: BLE001
+                            log(f"每 IP 节点规则同步失败: {e}")
                         log("匹配方式切换为: " + ("来源设备 IP" if want == "src" else "目标 IP"))
                 elif path == "/api/toggle":
                     want = bool(body.get("enabled"))
@@ -828,6 +1007,10 @@ class Handler(BaseHTTPRequestHandler):
                         do_apply(cfg, state)
                         state["enabled"] = True
                         state.pop("paused", None)
+                        try:
+                            sync_perip(cfg, state)
+                        except Exception as e:  # noqa: BLE001
+                            log(f"每 IP 节点规则同步失败: {e}")
                         log("代理转发已开启")
                     else:
                         do_clear(cfg)
@@ -876,7 +1059,8 @@ class Handler(BaseHTTPRequestHandler):
                 elif path == "/api/config":
                     for k, val in body.items():
                         if k in ("router_host", "router_user", "proxy_ip", "lan_if", "router_port",
-                                 "proxy_port", "set_name", "mark", "table", "panel_port", "panel_host", "proxy_mode"):
+                                 "proxy_port", "set_name", "mark", "table", "panel_port", "panel_host", "proxy_mode",
+                                 "proxy_ssh_port", "proxy_ssh_user"):
                             cfg[k] = val
                     if cfg.get("proxy_mode") not in ("tun", "tproxy"):
                         raise ValueError("proxy_mode 只能是 tun 或 tproxy")
@@ -885,12 +1069,14 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError("路由器地址格式不对")
                     if not re.match(r"^[A-Za-z0-9_.-]{1,32}$", str(cfg["router_user"])):
                         raise ValueError("SSH 用户名格式不对")
+                    if not re.match(r"^[A-Za-z0-9_.-]{1,32}$", str(cfg.get("proxy_ssh_user") or "root")):
+                        raise ValueError("代理主机 SSH 用户名格式不对")
                     if not re.match(r"^[A-Za-z0-9_.:@-]{1,24}$", str(cfg["lan_if"])):
                         raise ValueError("LAN 接口名格式不对")
                     if not re.match(r"^[A-Za-z0-9_.:-]{1,64}$", str(cfg.get("panel_host") or "0.0.0.0")):
                         raise ValueError("面板监听地址格式不对")
                     normalize_ip(cfg["proxy_ip"])
-                    for k in ("router_port", "proxy_port", "table", "panel_port"):
+                    for k in ("router_port", "proxy_port", "table", "panel_port", "proxy_ssh_port"):
                         cfg[k] = int(cfg[k])
                         if not 1 <= cfg[k] <= 65535 and k != "table":
                             raise ValueError(f"{k} 超出范围")
