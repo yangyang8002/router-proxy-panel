@@ -225,25 +225,27 @@ apply() {
       ipset add $SET "$ip" -exist 2>/dev/null || echo "rpp: bad ip $ip"
     done < $IPS
   fi
-  if ! has_mark; then
-    if [ "$MATCH" = "src" ]; then
-      # 来源设备模式：src 命中列表设备 → 先排除局域网/保留/组播地址，再打标记
-      iptables -t mangle -N RPP_PRE 2>/dev/null || true
-      iptables -t mangle -F RPP_PRE
-      for net in 0.0.0.0/8 10.0.0.0/8 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 224.0.0.0/4 240.0.0.0/4; do
-        iptables -t mangle -A RPP_PRE -d "$net" -j RETURN
-      done
-      # 目的地是路由器自己的 WAN IP（DDNS/端口映射的回环访问，如 myddns.example:8080）时不能送代理：
-      # 路由器已把这类包 DNAT 到内网主机，送到代理主机后它不接管并会因 FORWARD DROP 丢弃。
-      # 放回正常反射路径；WAN IP 动态取自当前公网接口地址，cron ensure 每分钟刷新。
-      for wip in $(ip -4 -o addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | grep -vE '^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)'); do
-        iptables -t mangle -A RPP_PRE -d "$wip" -j RETURN
-      done
-      iptables -t mangle -A RPP_PRE -m comment --comment "$TAG" -j MARK --set-mark $MARK
+  if [ "$MATCH" = "src" ]; then
+    # 来源设备模式：src 命中列表设备 → 先排除局域网/保留/组播地址，再打标记
+    # 每次都重建 RPP_PRE：WAN IP 变化后 cron ensure 也能刷新「目的=当前 WAN IP → RETURN」规则；
+    # 只在跳转规则缺失时才插入 PREROUTING 跳转（避免重复）。
+    iptables -t mangle -N RPP_PRE 2>/dev/null || true
+    iptables -t mangle -F RPP_PRE
+    for net in 0.0.0.0/8 10.0.0.0/8 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 224.0.0.0/4 240.0.0.0/4; do
+      iptables -t mangle -A RPP_PRE -d "$net" -j RETURN
+    done
+    # 目的地是路由器自己的 WAN IP（DDNS/端口映射的回环访问，如 myddns.example:8080）时不能送代理：
+    # 路由器已把这类包 DNAT 到内网主机，送到代理主机后它不接管并会因 FORWARD DROP 丢弃。
+    # 放回正常反射路径；WAN IP 每次 apply 动态取自当前公网接口地址（cron ensure 每分钟刷新）。
+    for wip in $(ip -4 -o addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | grep -vE '^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)'); do
+      iptables -t mangle -A RPP_PRE -d "$wip" -j RETURN
+    done
+    iptables -t mangle -A RPP_PRE -m comment --comment "$TAG" -j MARK --set-mark $MARK
+    if ! has_mark; then
       iptables -t mangle -I PREROUTING 1 ! -s $PROXY -i $LAN -m set --match-set $SET src -m comment --comment "$TAG" -j RPP_PRE
-    else
-      iptables -t mangle -I PREROUTING 1 ! -s $PROXY -i $LAN -m set --match-set $SET dst -m comment --comment "$TAG" -j MARK --set-mark $MARK
     fi
+  elif ! has_mark; then
+    iptables -t mangle -I PREROUTING 1 ! -s $PROXY -i $LAN -m set --match-set $SET dst -m comment --comment "$TAG" -j MARK --set-mark $MARK
   fi
   # 回程：把源地址改成路由器，避免 PC 用"目标 IP"的源地址回包时被当成伪造包/非对称路由
   if ! has_nat; then
