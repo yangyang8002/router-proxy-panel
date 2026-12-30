@@ -278,7 +278,7 @@ function render(s) {
   $("matchHint").textContent = mk === "src"
     ? "按来源设备：该设备的全部外网流量进入代理（按订阅规则判断直连/代理）"
     : "按目标地址：只有访问这些 IP 的流量进入代理";
-  $("mainTitle").textContent = "代理转发：" + (s.enabled ? "已开启" : "已关闭");
+  $("mainTitle").textContent = "代理转发：" + (s.paused ? ("已暂停（" + s.paused + "）") : (s.enabled ? "已开启" : "已关闭"));
   $("mainDesc").textContent = s.enabled
     ? (mk === "src" ? "路由器正在把列表内设备的全部外网流量引流到本机代理。" : "路由器正在把列表内目标 IP 的流量引流到本机代理。")
     : (mk === "src" ? "开启后，只有下方列表里的设备（来源 IP）的流量会被路由器引流到本机代理。" : "开启后，只有下方列表里的目标 IP 会被路由器引流到本机代理。");

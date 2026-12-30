@@ -16,7 +16,9 @@
   - `dst` 目标 IP 模式：按**目标 IP** 匹配（只有访问指定地址的流量走代理）。
 - **代理节点管理**：下拉切换节点、测当前节点延迟、切换 rule/global/direct 路由模式、清空连接。
 - **实时统计**：实时上下行速率、累计流量、活跃连接数、活跃连接 Top 12、代理节点列表。
-- **看门狗**：每 5 秒探测代理端口，掉线自动摘除路由器规则并标记 `paused`，恢复后自动重新挂上。
+- **看门狗（fail-open）**：每 5 秒探测代理端口，并经 mihomo mixed 端口端到端探测上游（`https://www.gstatic.com/generate_204`）。
+  端口不可达、或上游节点全部失败（如订阅到期）都会自动摘除路由器规则并标记 `paused`（列表内设备回退直连，不会整体断网）；
+  连续 2 次探测确认后才会摘除（防抖），恢复后自动重新挂上。
 - **路由器规则自愈**：规则脚本幂等重建；cron 每分钟 `ensure`，路由器重启 / 接口重拨后自动恢复。
 - **源头防回环**：`src` 模式自动排除私网/组播/回环目的地址，并排除「路由器当前 WAN 公网 IP」，让 DDNS、端口映射回流访问不会被误送代理。
 - **WebUI 密码保护**：HTTP Basic Auth；密码以 PBKDF2-HMAC-SHA256 哈希保存；`Host` 头白名单。
@@ -239,6 +241,7 @@ which ipset iptables ip;  mkdir -p /data && df -k /data
 | `mihomo_url` | 空 | mihomo external-controller 地址；留空按 `http://<proxy_ip>:9090` |
 | `mihomo_secret` | 空 | mihomo API secret（与代理主机 `/etc/mihomo/api_secret` 相同） |
 | `proxy_group` | 空 | mihomo 中主代理组名称；留空自动取第一个非 `GLOBAL` 的 Selector 组 |
+| `health_url` | 空 | 可选；看门狗端到端探测用的 URL（默认 `https://www.gstatic.com/generate_204`） |
 | `webui_user` / `webui_password_hash` | 空 | 面板登录用户名 / PBKDF2 哈希（由面板写入，不存明文） |
 | `password_dpapi` | 空 | 路由器 SSH 密码的 Windows DPAPI 密文（由面板写入） |
 
@@ -291,8 +294,10 @@ which ipset iptables ip;  mkdir -p /data && df -k /data
 - **mihomo 配置**：由订阅 YAML 生成，附加 `redir-port`/`tproxy-port`/`mixed-port`/`allow-lan`/`bind-address`/
   `external-controller`（+ `secret`）/`sniffer`/`profile.store-selected`；`tun.enable=false`、`ipv6=false`；
   `dns.listen=127.0.0.1:1053` 避免抢占 `0.0.0.0:53`。
-- **看门狗**：每 5 s 探测 `proxy_ip:proxy_port`（mihomo mixed）TCP；若 `enabled` 且不可达 → `rpp.sh clear` 并写
-  `paused`；恢复可达后自动重新 `apply`。
+- **看门狗（fail-open）**：每 5 s 先探测 `proxy_ip:proxy_port`（mixed）TCP；在线时再经该 mixed 端口做端到端探测
+  （默认 `https://www.gstatic.com/generate_204`，`health_url` 可改，结果缓存 15 s）。端口不可达，或**端口在线但上游节点
+  全部失败**（典型：订阅到期 / 节点全挂）→ 自动 `rpp.sh clear` 并写 `paused`，列表内设备回退直连而不是整体断网；
+  连续 2 次探测失败才摘除（防抖），恢复后自动重新 `apply`。`/api/status` 的 `proxy_usable` 给出最近一次探测结果。
 - **路由器脚本自愈**：脚本每次 `apply` 先清理旧链/旧规则再重建（`iptables -S` 按注释匹配删除），
   因此可重复执行、重启后由 cron `ensure` 恢复。
 - **IPv6**：不拦截、不代理，按系统原路由直连（没有 ip6tables 规则）。
@@ -309,6 +314,26 @@ which ipset iptables ip;  mkdir -p /data && df -k /data
 - mihomo 的 mixed/redir/tproxy 端口默认无认证且 `allow-lan`；请只在内网使用，不要把 7890/7893/7895 暴露到公网。
 - IPv6 未被代理，因此访问 IPv6 优先的站点可能绕过代理直连。
 - 订阅由代理主机 `/etc/mihomo/subscription.url` 提供，面板不负责拉订阅；面板只切节点/模式、改 IP 列表。
+
+## 稳定性与内网通信效率建议
+
+- **订阅到期 / 节点全挂**：订阅过期的典型现象是「mihomo 端口还在监听，但所有节点都不通」。本项目的看门狗会经
+  mixed 端口做端到端探测，上游不可用时自动摘除路由器规则（列表内设备回退直连），但根本还是要及时续费；
+  节点列表里的「剩余流量 / 套餐到期」条目由订阅更新，可用来做过期提醒。
+- **优先自动选择节点**：主代理组是 Selector 时，可以在面板/HA 里把当前节点选成「自动选择」或「故障转移」
+  （它们也是组成员），单个节点失效时 mihomo 会自动换可用节点，而不是一直卡在坏节点上。
+- **代理主机 `:53` 冲突**：若代理主机上 AdGuard Home 等监听 `0.0.0.0:53`，而列表内设备又硬编码了公共 DNS
+  （114.114.114.114 等），mihomo 的 UDP TPROXY 回程会报 `listenLocalConn ... address already in use` 并丢包。
+  解决：让 AdGuard 只监听 `192.168.31.66:53`（Docker 映射写 `192.168.31.66:53:53`），或让列表内设备只用
+  DHCP 下发的 DNS（路由器 dnsmasq → AdGuard），不要手填公共 DNS。
+- **内网解析/访问**：LAN 设备 DNS 走路由器 dnsmasq → AdGuard（有缓存）；内网目的地址在路由器 `RPP_PRE` 已
+  `RETURN`，不会绕代理主机；清单外的设备完全不受影响。
+- **减少不必要的代理范围**：`src` 模式会让列表内设备的**全部外网流量**经过代理主机（加一跳）。只把需要代理的
+  设备/目标加入列表，可降低代理主机负载与延迟。
+- **代理主机内存**：若同机还跑 Home Assistant、QQ 等重服务，内存紧张时 swap 抖动会让**所有**服务同时变慢/超时
+  （端口还通但没有响应）。请留足内存（8GB+）或把重服务迁走/限制内存。
+- **日志级别**：订阅自带的 `log-level: info` 会写大量日志；可改成 `warning` 降低 IO 与日志量
+  （`mihomo-build-config.py` 的 `c["log-level"]`）。
 
 ## 安全说明
 

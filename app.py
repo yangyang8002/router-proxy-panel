@@ -394,6 +394,31 @@ def proxy_online(cfg):
     return False
 
 
+_HEALTH_URL = "https://www.gstatic.com/generate_204"
+_UPSTREAM = {"at": 0.0, "ok": None, "fails": 0}
+
+
+def proxy_upstream_ok(cfg, ttl=15.0):
+    """经 mihomo mixed 端口做端到端探测，判断代理上游（订阅节点）是否真的可用。
+    结果缓存 ttl 秒；连续失败次数累计在 _UPSTREAM["fails"]，供看门狗防抖。"""
+    now = time.time()
+    if _UPSTREAM["ok"] is not None and now - _UPSTREAM["at"] < ttl:
+        return bool(_UPSTREAM["ok"])
+    proxy = "http://%s:%s" % (cfg.get("proxy_ip", "127.0.0.1"), cfg.get("proxy_port", 7890))
+    ok = False
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+        req = urllib.request.Request(cfg.get("health_url") or _HEALTH_URL,
+                                     headers={"User-Agent": "RPP-health/1.0"})
+        with opener.open(req, timeout=6) as r:
+            ok = 200 <= int(getattr(r, "status", 0)) < 400
+    except Exception:  # noqa: BLE001
+        ok = False
+    _UPSTREAM.update(at=time.time(), ok=ok,
+                     fails=(0 if ok else int(_UPSTREAM.get("fails") or 0) + 1))
+    return ok
+
+
 def is_tproxy(cfg):
     return cfg.get("proxy_mode", "tun") == "tproxy"
 
@@ -483,6 +508,7 @@ def full_status(cfg, state, force=False):
         "router": st,
         "router_error": err,
         "proxy_online": online,
+        "proxy_usable": (proxy_upstream_ok(cfg) if (online and mode == "tproxy") else None),
         "proxy_port": cfg["proxy_port"],
         "proxy_ip": cfg["proxy_ip"],
         "proxy_mode": mode,
@@ -573,13 +599,25 @@ def watchdog_loop():
             try:
                 online = proxy_online(cfg)
                 tun = tun_present()
+                upstream_ok = None
                 if is_tproxy(cfg):
                     ok = online
+                    if ok:
+                        # 端口在监听 != 代理可用：订阅到期/节点全挂时端口仍在线，需端到端探测
+                        upstream_ok = proxy_upstream_ok(cfg)
+                        ok = upstream_ok
                 else:
                     ok = online and tun is not None
                 paused = state.get("paused")
                 if not ok and not paused:
-                    reason = "代理端口不可达" if not online else "TUN 未开启"
+                    if online and is_tproxy(cfg) and upstream_ok is False and int(_UPSTREAM.get("fails") or 0) < 2:
+                        continue  # 单次失败不算，等下一次探测确认（防抖）
+                    if not online:
+                        reason = "代理端口不可达"
+                    elif is_tproxy(cfg) and upstream_ok is False:
+                        reason = "代理节点不可用（订阅到期或节点全部失败）"
+                    else:
+                        reason = "TUN 未开启"
                     log(f"看门狗: {reason}，临时摘除路由器规则")
                     try:
                         do_clear(cfg)
