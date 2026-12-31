@@ -219,6 +219,17 @@ has_mark() { iptables -t mangle -S PREROUTING 2>/dev/null | grep -q "RPP:$SET"; 
 has_nat() { iptables -t nat -S POSTROUTING 2>/dev/null | grep -q "RPP:$SET"; }
 has_fwd() { iptables -S FORWARD 2>/dev/null | grep -q "RPP:$SET"; }
 
+dedupe_jump() {
+  # 并发 apply（cron ensure 与面板同时）时 xtables 锁竞争可能让 has_mark 读到空结果而重复插跳转；
+  # 每次 apply 先清到只剩 1 条（grep -cF "$TAG" 只匹配 mangle PREROUTING 里的 RPP 跳转）。
+  while [ "$(iptables -t mangle -S PREROUTING 2>/dev/null | grep -cF "$TAG")" -gt 1 ]; do
+    line=$(iptables -t mangle -S PREROUTING 2>/dev/null | grep -F "$TAG" | head -n 1)
+    [ -n "$line" ] || break
+    spec=$(printf '%s\n' "$line" | sed 's/^-A /-D /')
+    eval iptables -t mangle $spec 2>/dev/null || break
+  done
+}
+
 perip_snat() {
   # 每设备虚拟源地址 + SNAT（mihomo 用 SRC-IP-CIDR,<虚拟源>/32,<节点> 按 IP 选节点）
   # 只增删差异：cron ensure 每分钟 apply 时不会重建已有规则
@@ -251,6 +262,7 @@ apply() {
     done < $IPS
   fi
   perip_snat
+  dedupe_jump
   if [ "$MATCH" = "src" ]; then
     # 来源设备模式：src 命中列表设备 → 先排除局域网/保留/组播地址，再打标记
     # 每次都重建 RPP_PRE：WAN IP 变化后 cron ensure 也能刷新「目的=当前 WAN IP → RETURN」规则；
